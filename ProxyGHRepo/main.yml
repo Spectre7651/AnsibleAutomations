@@ -1,0 +1,102 @@
+---
+# This playbook takes commits to a main repo on your primary github account
+#  it is then sent to a proxy repo where cloud services eg codio can access it with tokens
+
+
+- name: Sync Main Repo and Proxy
+  hosts: homelabserver
+  become: false
+  # No gather facts as its faster to run without
+  gather_facts: false
+  vars:
+    repo_dirs:
+      - /data/ProxyRepo
+      - /data/MainRepo
+    
+  tasks:
+  # Server setup
+  - name: Ensure Unison is installed
+    ansible.builtin.apt:
+      name: unison
+      state: present
+  - name: Ensure ~/.unison directory exists
+    ansible.builtin.file:
+      path: ~/.unison
+      state: directory
+  - name: Ensure sync files are in place
+    ansible.builtin.template:
+      src: "{{ item.src }}"
+      dest: "{{ item.dest }}"
+    with_items:
+      - src: templates/exampleSync.prf.j2
+        dest: ~/.unison/exampleSync
+
+  # Actually proxying
+  - name: (Git) Stash local changes
+    ansible.builtin.shell: git stash
+    args:
+      chdir: "{{ item }}"
+    loop: "{{ repo_dirs }}"
+    ignore_errors: true
+    register: stash_result
+
+  - name: (Git) Git Pull repos
+    ansible.builtin.shell: |
+      git pull
+    args:
+      chdir: "{{ item }}"
+    loop: "{{ repo_dirs }}"
+
+
+  - name: (Git) Apply Stashed Changes
+    ansible.builtin.shell: git stash pop
+    args:
+      chdir: "{{ item }}"
+    loop: "{{ repo_dirs }}"
+    register: pop1_result
+    changed_when: false
+    failed_when: false
+    when: stash_result.results[0].stdout == "No local changes to save"
+
+ 
+  - name: Sync the directories
+    ansible.builtin.shell:
+      cmd: unison {{ item.set }}
+    with_items: 
+      - set: exampleSync
+  
+  - name: (Git) Get Last Commit Time in Own Repos
+    ansible.builtin.shell:
+      git log -1 --format=%s   
+    args:
+      chdir: "{{ item.dir }}"
+    with_items:
+      - dir: /data/MainRepo
+
+    register: commit_message
+  - debug:
+      var: commit_message.results[1].stdout
+  - name: (Git) Push the playground proxy
+    ansible.builtin.shell: |
+      git add -A
+      git commit -m "{{ commit_message.results[idx].stdout }} - [Ansible]"
+      git push
+    args:
+      chdir: "{{ item }}"
+    loop: 
+      - /data/ProxyRepo
+    loop_control:
+      index_var: idx
+
+  - name: (Git) Push the repos Main
+    ansible.builtin.shell: |
+      git add -A
+      git commit -m "Ansible Reverse Proxy Commit"
+      git push
+    args:
+      chdir: "{{ item }}"
+    loop: 
+      - /data/MainRepo
+
+
+  
